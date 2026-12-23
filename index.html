@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plant ID</title>
+<style>
+  :root { --bg:#f4f7f2; --card:#fff; --fg:#1d2a1f; --muted:#667568; --accent:#2f7d46; --border:#d9e2d6; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#121a14; --card:#1b261e; --fg:#e6efe7; --muted:#92a595; --accent:#5fc07b; --border:#2c3b30; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width:720px; margin:0 auto; padding:16px; }
+  h1 { font-size:1.5rem; margin:8px 0 4px; }
+  .sub { color:var(--muted); margin:0 0 16px; font-size:.95rem; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:14px; }
+  label { display:block; font-weight:600; margin-bottom:6px; font-size:.9rem; }
+  input[type=password], input[type=text], select { width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--fg); font-size:1rem; }
+  button, .btn { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:11px 16px; font-size:1rem; cursor:pointer; font-weight:600; }
+  button.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .previews { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  .thumb { position:relative; width:96px; }
+  .thumb img { width:96px; height:96px; object-fit:cover; border-radius:8px; border:1px solid var(--border); }
+  .thumb select { margin-top:4px; padding:4px; font-size:.8rem; }
+  .thumb .x { position:absolute; top:2px; right:2px; background:rgba(0,0,0,.6); color:#fff; border-radius:50%; width:22px; height:22px; padding:0; font-size:.8rem; line-height:22px; }
+  .result { display:flex; gap:12px; }
+  .result img { width:90px; height:90px; object-fit:cover; border-radius:8px; flex-shrink:0; background:var(--border); }
+  .sci { font-style:italic; font-weight:700; }
+  .common { color:var(--muted); font-size:.9rem; }
+  .bar { height:8px; background:var(--border); border-radius:4px; overflow:hidden; margin:6px 0; }
+  .bar > div { height:100%; background:var(--accent); }
+  .fl { font-size:.85rem; margin-top:4px; }
+  .fl a { color:var(--accent); }
+  .err { color:#c0392b; font-weight:600; }
+  .note { color:var(--muted); font-size:.8rem; }
+  details summary { cursor:pointer; font-weight:600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🌿 Plant ID</h1>
+  <p class="sub">Photograph a plant, get likely species, and see whether it's been recorded in Florida.</p>
+
+  <details class="card" id="settings">
+    <summary>Settings (Pl@ntNet API key)</summary>
+    <div style="margin-top:10px">
+      <label for="key">API key <span class="note">(free at my.plantnet.org; stored only in this browser)</span></label>
+      <input type="password" id="key" autocomplete="off" placeholder="Paste your key">
+      <div class="row" style="margin-top:8px">
+        <button id="saveKey" class="ghost">Save key</button>
+        <button id="clearKey" class="ghost">Forget key</button>
+        <span id="keyStatus" class="note"></span>
+      </div>
+      <label for="project" style="margin-top:12px">Flora</label>
+      <select id="project">
+        <option value="all">World flora (all)</option>
+        <option value="useful">Useful plants</option>
+        <option value="weeds">Weeds</option>
+        <option value="invasive">Invasive species</option>
+        <option value="the-plant-list">Global list</option>
+      </select>
+    </div>
+  </details>
+
+  <div class="card">
+    <label>Photos <span class="note">(up to 5; add leaf, flower, fruit, bark for better results)</span></label>
+    <div class="row">
+      <label class="btn" for="cam" style="margin:0">📷 Take photo</label>
+      <label class="btn ghost" for="pick" style="margin:0; background:transparent; color:var(--accent); border:1px solid var(--accent)">🖼 Choose photos</label>
+      <input type="file" id="cam" accept="image/*" capture="environment" hidden>
+      <input type="file" id="pick" accept="image/*" multiple hidden>
+    </div>
+    <div class="previews" id="previews"></div>
+    <div class="row" style="margin-top:12px">
+      <button id="go" disabled>Identify</button>
+      <span id="status" class="note"></span>
+    </div>
+  </div>
+
+  <div id="results"></div>
+  <p class="note">Suggestions are probabilistic. Never eat or handle a plant based only on an app's ID.</p>
+</main>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const MAX = 5;
+  let files = []; // {file, organ, url}
+
+  // ---- settings ----
+  const loadKey = () => localStorage.getItem('plantnetKey') || '';
+  $('key').value = loadKey();
+  $('project').value = localStorage.getItem('plantnetProject') || 'all';
+  if (!loadKey()) $('settings').open = true;
+  $('project').onchange = () => localStorage.setItem('plantnetProject', $('project').value);
+  $('saveKey').onclick = () => {
+    localStorage.setItem('plantnetKey', $('key').value.trim());
+    $('keyStatus').textContent = 'Saved.'; update();
+  };
+  $('clearKey').onclick = () => {
+    localStorage.removeItem('plantnetKey'); $('key').value = '';
+    $('keyStatus').textContent = 'Removed.'; update();
+  };
+
+  // ---- photos ----
+  function addFiles(list) {
+    for (const f of list) {
+      if (files.length >= MAX) break;
+      files.push({ file: f, organ: 'auto', url: URL.createObjectURL(f) });
+    }
+    render();
+  }
+  $('cam').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+  $('pick').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+
+  function render() {
+    const box = $('previews'); box.innerHTML = '';
+    files.forEach((it, i) => {
+      const d = document.createElement('div'); d.className = 'thumb';
+      d.innerHTML = `<img src="${it.url}" alt="photo ${i+1}"><button class="x" aria-label="remove">✕</button>
+        <select>${['auto','leaf','flower','fruit','bark','habit','other'].map(o =>
+          `<option value="${o}" ${o===it.organ?'selected':''}>${o}</option>`).join('')}</select>`;
+      d.querySelector('.x').onclick = () => { URL.revokeObjectURL(it.url); files.splice(i,1); render(); };
+      d.querySelector('select').onchange = e => { it.organ = e.target.value; };
+      box.appendChild(d);
+    });
+    update();
+  }
+  function update() { $('go').disabled = !(files.length && loadKey()); 
+    $('status').textContent = !loadKey() ? 'Add your API key in Settings.' : (files.length ? '' : 'Add at least one photo.'); }
+
+  // Downscale big phone photos to keep uploads fast (API limit-friendly)
+  function shrink(file, maxDim = 1600) {
+    return new Promise(res => {
+      const img = new Image(); const u = URL.createObjectURL(file);
+      img.onload = () => {
+        const s = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(u);
+        c.toBlob(b => res(b || file), 'image/jpeg', 0.85);
+      };
+      img.onerror = () => { URL.revokeObjectURL(u); res(file); };
+      img.src = u;
+    });
+  }
+
+  // ---- identify ----
+  $('go').onclick = async () => {
+    const out = $('results'); out.innerHTML = '';
+    $('go').disabled = true; $('status').textContent = 'Identifying…';
+    try {
+      const fd = new FormData();
+      for (const it of files) {
+        fd.append('images', await shrink(it.file), 'photo.jpg');
+        fd.append('organs', it.organ);
+      }
+      const url = `https://my-api.plantnet.org/v2/identify/${encodeURIComponent($('project').value)}` +
+        `?api-key=${encodeURIComponent(loadKey())}&include-related-images=true&nb-results=5&lang=en`;
+      const r = await fetch(url, { method: 'POST', body: fd });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        const msg = r.status === 401 || r.status === 403 ? 'API key rejected. Check it in Settings.' :
+                    r.status === 404 ? 'No plant found in these photos.' :
+                    r.status === 429 ? 'Daily request limit reached. Try again tomorrow.' :
+                    (data.message || `Error ${r.status}`);
+        throw new Error(msg);
+      }
+      const results = (data.results || []).slice(0, 5);
+      if (!results.length) throw new Error('No matches returned.');
+      for (const res of results) out.appendChild(card(res));
+      $('status').textContent = `Remaining identifications today: ${data.remainingIdentificationRequests ?? '?'}`;
+    } catch (e) {
+      out.innerHTML = `<div class="card err">${e.message === 'Failed to fetch'
+        ? 'Network or browser (CORS) error. Check your connection and that the key is valid for this site.' : e.message}</div>`;
+      $('status').textContent = '';
+    } finally { $('go').disabled = !(files.length && loadKey()); }
+  };
+
+  function card(res) {
+    const sp = res.species || {};
+    const sci = sp.scientificNameWithoutAuthor || sp.scientificName || 'Unknown';
+    const commons = (sp.commonNames || []).slice(0, 3).join(', ');
+    const pct = Math.round((res.score || 0) * 100);
+    const img = res.images && res.images[0] && (res.images[0].url.m || res.images[0].url.s || res.images[0].url.o);
+    const d = document.createElement('div'); d.className = 'card result';
+    d.innerHTML = `${img ? `<img src="${img}" alt="${sci} reference photo">` : '<img alt="">'}
+      <div style="flex:1;min-width:0">
+        <div class="sci">${sci}</div>
+        <div class="common">${commons || 'No common name'}${sp.family ? ` · ${sp.family.scientificNameWithoutAuthor || sp.family.scientificName}` : ''}</div>
+        <div class="bar"><div style="width:${pct}%"></div></div>
+        <div class="note">${pct}% match</div>
+        <div class="fl">Florida: <span class="flstat">checking…</span></div>
+      </div>`;
+    floridaCheck(sci).then(h => { d.querySelector('.flstat').innerHTML = h; });
+    return d;
+  }
+
+  // GBIF: count of occurrence records in Florida, plus the establishment-means breakdown where recorded
+  async function floridaCheck(name) {
+    const links = `<a href="https://www.inaturalist.org/taxa/search?q=${encodeURIComponent(name)}" target="_blank" rel="noopener">iNaturalist</a> · ` +
+                  `<a href="https://florida.plantatlas.usf.edu/" target="_blank" rel="noopener">Florida Plant Atlas</a>`;
+    try {
+      const m = await (await fetch(`https://api.gbif.org/v1/species/match?kingdom=Plantae&name=${encodeURIComponent(name)}`)).json();
+      if (!m.usageKey) return `no match in GBIF. ${links}`;
+      const base = `https://api.gbif.org/v1/occurrence/search?taxonKey=${m.usageKey}&country=US&stateProvince=Florida&limit=0`;
+      const total = (await (await fetch(base)).json()).count;
+      if (!total) return `no records found. ${links}`;
+      const fac = await (await fetch(base + '&facet=establishmentMeans&facetLimit=5')).json();
+      const f = (fac.facets || []).find(x => x.field === 'ESTABLISHMENT_MEANS');
+      const means = f && f.counts.length ? ' (recorded as ' + f.counts.map(c => c.name.toLowerCase() + ' ' + c.count).join(', ') + ')' : '';
+      return `${total.toLocaleString()} records${means}. ${links}`;
+    } catch { return `lookup unavailable. ${links}`; }
+  }
+
+  update();
+})();
+</script>
+</body>
+</html>
